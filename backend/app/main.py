@@ -1,9 +1,13 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from inspect import signature
 from pathlib import Path
+from typing import Any
 import json
 import os
+import re
 import sys
+import uuid
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -134,14 +138,50 @@ class SecurityAndProcessMiddleware(BaseHTTPMiddleware):
         self._lock = Lock()
 
     async def dispatch(self, request: Request, call_next):
-        if int(request.headers.get("content-length", "0") or "0") > settings.MAX_REQUEST_BYTES:
+        incoming_cid = request.headers.get("x-correlation-id", "").strip()
+        correlation_id = (
+            incoming_cid
+            if incoming_cid and re.fullmatch(r"[A-Za-z0-9_-]{4,64}", incoming_cid)
+            else uuid.uuid4().hex[:12]
+        )
+        request.state.correlation_id = correlation_id
+
+        content_length = int(request.headers.get("content-length", "0") or "0")
+        if content_length > settings.MAX_REQUEST_BYTES:
             return JSONResponse(
                 status_code=413,
-                content={"success": False, "error": "PayloadTooLarge", "detail": "Request payload exceeds the 5 MB limit."},
+                headers={"X-Correlation-ID": correlation_id},
+                content={
+                    "success": False,
+                    "error": "PayloadTooLarge",
+                    "code": "PAYLOAD_TOO_LARGE",
+                    "correlation_id": correlation_id,
+                    "detail": "Request payload exceeds the 5 MB limit.",
+                },
             )
 
         path = request.url.path
-        if request.method == "POST" and path.endswith("/analyze"):
+        if request.method == "POST" and (path.endswith("/analyze") or path.endswith("/scan")):
+            raw_ct = request.headers.get("content-type", "")
+            media_type = raw_ct.split(";")[0].strip().lower()
+            if (media_type and media_type != "application/json" and not media_type.endswith("+json")) or (
+                not media_type and content_length > 0
+            ):
+                logger.warning(
+                    f"[{correlation_id}] Unsupported media type '{media_type or 'none'}' on {request.method} {path}"
+                )
+                return JSONResponse(
+                    status_code=415,
+                    headers={"X-Correlation-ID": correlation_id},
+                    content={
+                        "success": False,
+                        "error": "UnsupportedMediaType",
+                        "code": "UNSUPPORTED_MEDIA_TYPE",
+                        "correlation_id": correlation_id,
+                        "detail": "Unsupported media type. Expected application/json.",
+                    },
+                )
+
             client_ip = request.client.host if request.client else "unknown"
             now = perf_counter()
             with self._lock:
@@ -152,15 +192,23 @@ class SecurityAndProcessMiddleware(BaseHTTPMiddleware):
                 if len(bucket) >= settings.RATE_LIMIT_REQUESTS:
                     return JSONResponse(
                         status_code=429,
-                        content={"success": False, "error": "RateLimitExceeded", "detail": "Too many analysis requests. Retry later."},
+                        headers={"X-Correlation-ID": correlation_id},
+                        content={
+                            "success": False,
+                            "error": "RateLimitExceeded",
+                            "code": "RATE_LIMIT_EXCEEDED",
+                            "correlation_id": correlation_id,
+                            "detail": "Too many analysis requests. Retry later.",
+                        },
                     )
                 bucket.append(now)
 
         started = perf_counter()
         response = await call_next(request)
         elapsed_ms = (perf_counter() - started) * 1000
-        if path.endswith("/analyze"):
+        if path.endswith("/analyze") or path.endswith("/scan"):
             response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
+        response.headers.setdefault("X-Correlation-ID", correlation_id)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -171,14 +219,18 @@ class SecurityAndProcessMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(SecurityAndProcessMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+cors_kwargs: dict[str, Any] = {
+    "allow_origins": settings.CORS_ORIGINS,
+    "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    "allow_credentials": True,
+    "allow_methods": ["GET", "POST", "DELETE", "OPTIONS"],
+    "allow_headers": ["Content-Type", "Accept", "Authorization", "X-Correlation-ID"],
+    "expose_headers": ["X-Process-Time-Ms", "X-Correlation-ID", "X-Model-Engine", "X-Model-Version"],
+}
+if "allow_private_network" in signature(CORSMiddleware.__init__).parameters:
+    cors_kwargs["allow_private_network"] = True
+
+app.add_middleware(CORSMiddleware, **cors_kwargs)
 
 register_exception_handlers(app)
 

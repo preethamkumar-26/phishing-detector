@@ -13,7 +13,13 @@ import {
   clearScansFromSupabase,
 } from "@/lib/supabaseScans";
 import {
+  autoDetectBackendEndpoint,
+  BackendScanError,
+  checkBackendConnection,
+  isLocalRelayEndpoint,
+  isLoopbackAnalyzeEndpoint,
   MODEL_ENDPOINT_STORAGE_KEY,
+  normalizeAnalyzeEndpoint,
   USE_MODEL_SERVICE_STORAGE_KEY,
 } from "@/lib/backendDiscovery";
 
@@ -164,7 +170,11 @@ interface PhishGuardContextValue {
   logActivity: (text: string) => void;
   usage: { scans: number; calls: number };
   serviceStatus: "ok" | "err" | "none";
-  testServiceConnection: (endpoint?: string) => Promise<{ ok: boolean; version?: string; error?: string }>;
+  serviceError: string | null;
+  testServiceConnection: (
+    endpoint?: string,
+    options?: { silent?: boolean }
+  ) => Promise<{ ok: boolean; version?: string; endpoint?: string; error?: string }>;
   runScan: (email: ScanEmailInput, signal?: AbortSignal) => Promise<ScanItem>;
   clearUserScans: () => void;
   deleteScan: (scanId: string) => Promise<{ success: boolean; error?: string }>;
@@ -895,6 +905,8 @@ export function PhishGuardProvider({
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
 
   const [serviceStatus, setServiceStatus] = useState<"ok" | "err" | "none">("none");
+  const [serviceError, setServiceError] = useState<string | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Synchronize persisted browser storage after hydration to prevent SSR mismatch
@@ -903,7 +915,12 @@ export function PhishGuardProvider({
     try {
       const savedSettings = localStorage.getItem("pg.settings");
       if (savedSettings) {
-        setSettings((prev) => ({ ...prev, ...JSON.parse(savedSettings) }));
+        const parsed = JSON.parse(savedSettings) as Partial<SettingsState>;
+        setSettings((prev) => ({
+          ...prev,
+          ...parsed,
+          ...(parsed.endpoint ? { endpoint: normalizeAnalyzeEndpoint(parsed.endpoint) } : {}),
+        }));
       }
     } catch {}
 
@@ -913,7 +930,7 @@ export function PhishGuardProvider({
       if (savedEndpoint || savedUseService !== null) {
         setSettings((prev) => ({
           ...prev,
-          ...(savedEndpoint ? { endpoint: savedEndpoint } : {}),
+          ...(savedEndpoint ? { endpoint: normalizeAnalyzeEndpoint(savedEndpoint) } : {}),
           ...(savedUseService !== null ? { useService: savedUseService === "true" } : {}),
         }));
       }
@@ -967,58 +984,64 @@ export function PhishGuardProvider({
 
     // 6. User Scans (with PAHF-Net normalization for cached legacy scans)
     try {
-      const rawUserScans: any[] = JSON.parse(localStorage.getItem("pg.scans") || "[]");
-      if (Array.isArray(rawUserScans) && rawUserScans.length > 0) {
-        const userScans: ScanItem[] = rawUserScans.map((s) => {
-          if (!s.indicators || !s.modalities || !s.entities) {
-            const core = computePahfNetAnalysis(
-              {
-                subject: s.email?.subject || "",
-                from: s.email?.from || "",
-                replyTo: s.email?.replyTo || "",
-                body: s.email?.body || "",
-                urls: Array.isArray(s.urls) ? s.urls.join(" ") : "",
-                headers: s.email?.headers || "",
-              },
-              []
-            );
-            const fallbackDecision: ScanDecision =
-              s.decision === "PHISHING" || s.decision === "SUSPICIOUS" || s.decision === "SAFE"
-                ? s.decision
-                : core.P >= 0.5
-                  ? "PHISHING"
-                  : core.P >= SUSPICIOUS_THRESHOLD
-                    ? "SUSPICIOUS"
-                    : "SAFE";
-            const fallbackRiskScore =
-              typeof s.riskScore === "number" ? s.riskScore : Math.round(core.P * 100);
-            return {
-              ...core,
-              id: s.id || `PG-${Math.floor(Date.now() / 1000)}`,
-              ts: s.ts || Date.now(),
-              src: "user" as const,
-              T: typeof s.T === "number" ? s.T : 0.5,
-              P: typeof s.P === "number" ? s.P : core.P,
-              localP: typeof s.localP === "number" ? s.localP : core.P,
-              engine: s.engine || "local",
-              modelVersion: "PAHF-Net",
-              decision: fallbackDecision,
-              risk: s.risk || mapDecisionToRiskLevel(fallbackDecision, fallbackRiskScore),
-              riskScore: fallbackRiskScore,
-              indicators: core.indicators,
-            };
-          }
-          return s as ScanItem;
-        });
-        try {
-          localStorage.setItem("pg.scans", JSON.stringify(userScans));
-        } catch {}
-        setScans(userScans.sort((a, b) => b.ts - a.ts));
-      } else if (localStorage.getItem("pg.scans") === null) {
+      const savedScansRaw = localStorage.getItem("pg.scans");
+      if (savedScansRaw === null) {
         const initial = buildInitialScans(0.5);
         setScans(initial);
+      } else {
+        const rawUserScans: any[] = JSON.parse(savedScansRaw || "[]");
+        if (Array.isArray(rawUserScans) && rawUserScans.length > 0) {
+          const userScans: ScanItem[] = rawUserScans.map((s) => {
+            if (!s.indicators || !s.modalities || !s.entities) {
+              const core = computePahfNetAnalysis(
+                {
+                  subject: s.email?.subject || "",
+                  from: s.email?.from || "",
+                  replyTo: s.email?.replyTo || "",
+                  body: s.email?.body || "",
+                  urls: Array.isArray(s.urls) ? s.urls.join(" ") : "",
+                  headers: s.email?.headers || "",
+                },
+                []
+              );
+              const fallbackDecision: ScanDecision =
+                s.decision === "PHISHING" || s.decision === "SUSPICIOUS" || s.decision === "SAFE"
+                  ? s.decision
+                  : core.P >= 0.5
+                    ? "PHISHING"
+                    : core.P >= SUSPICIOUS_THRESHOLD
+                      ? "SUSPICIOUS"
+                      : "SAFE";
+              const fallbackRiskScore =
+                typeof s.riskScore === "number" ? s.riskScore : Math.round(core.P * 100);
+              return {
+                ...core,
+                id: s.id || `PG-${Math.floor(Date.now() / 1000)}`,
+                ts: s.ts || Date.now(),
+                src: "user" as const,
+                T: typeof s.T === "number" ? s.T : 0.5,
+                P: typeof s.P === "number" ? s.P : core.P,
+                localP: typeof s.localP === "number" ? s.localP : core.P,
+                engine: s.engine || "local",
+                modelVersion: "PAHF-Net",
+                decision: fallbackDecision,
+                risk: s.risk || mapDecisionToRiskLevel(fallbackDecision, fallbackRiskScore),
+                riskScore: fallbackRiskScore,
+                indicators: core.indicators,
+              };
+            }
+            return s as ScanItem;
+          });
+          try {
+            localStorage.setItem("pg.scans", JSON.stringify(userScans));
+          } catch {}
+          setScans(userScans.sort((a, b) => b.ts - a.ts));
+        } else {
+          setScans([]);
+        }
       }
     } catch {}
+    setSettingsLoaded(true);
   }, []);
 
   // Show Toast
@@ -1044,9 +1067,21 @@ export function PhishGuardProvider({
   // Update Settings
   const updateSettings = useCallback((patch: Partial<SettingsState>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next = {
+        ...prev,
+        ...patch,
+        ...(patch.endpoint !== undefined
+          ? { endpoint: normalizeAnalyzeEndpoint(patch.endpoint) }
+          : {}),
+      };
       try {
         localStorage.setItem("pg.settings", JSON.stringify(next));
+        if (patch.endpoint !== undefined) {
+          localStorage.setItem(MODEL_ENDPOINT_STORAGE_KEY, next.endpoint);
+        }
+        if (patch.useService !== undefined) {
+          localStorage.setItem(USE_MODEL_SERVICE_STORAGE_KEY, String(next.useService));
+        }
       } catch {}
       return next;
     });
@@ -1080,44 +1115,96 @@ export function PhishGuardProvider({
     [settings.fmt]
   );
 
-  // Test service connection
+  // Test service connection via health endpoint + auto-discovery (no auth/scan side effects)
   const testServiceConnection = useCallback(
-    async (customEndpoint?: string) => {
-      const ep = (customEndpoint || settings.endpoint || FASTAPI_ANALYZE_URL).trim();
+    async (customEndpoint?: string, options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false;
+      const target = (customEndpoint || settings.endpoint || FASTAPI_ANALYZE_URL).trim();
+      const normalizedTarget = normalizeAnalyzeEndpoint(target);
+      const allowDiscovery = !customEndpoint || isLoopbackAnalyzeEndpoint(normalizedTarget);
+
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 6000);
-        try {
-          const response = await analyzeEmailWithBackend(
-            {
-              subject: "Connection Test",
-              sender: "test@phishintel.local",
-              body: "Connection diagnostic ping.",
-              headers: "",
-            },
-            ep,
-            controller.signal
-          );
-          setServiceStatus("ok");
-          showToast(`Connected to model service (${response.p_phish.toFixed(3)})`);
-          return { ok: true, version: "PAHF-Net" };
-        } finally {
-          clearTimeout(timeout);
+        let probe = await checkBackendConnection(normalizedTarget);
+        let resolvedEndpoint = probe.endpoint;
+
+        if (!probe.ok && allowDiscovery) {
+          const detected = await autoDetectBackendEndpoint(normalizedTarget);
+          if (detected.connected) {
+            probe = { ok: true, endpoint: detected.endpoint };
+            resolvedEndpoint = detected.endpoint;
+          } else if (!probe.error && detected.error) {
+            probe = { ok: false, endpoint: normalizedTarget, error: detected.error };
+          }
         }
-      } catch (err: unknown) {
+
+        if (probe.ok) {
+          setServiceStatus("ok");
+          setServiceError(null);
+          if (
+            !customEndpoint &&
+            !isLocalRelayEndpoint(resolvedEndpoint) &&
+            resolvedEndpoint !== settings.endpoint
+          ) {
+            updateSettings({ endpoint: resolvedEndpoint });
+          }
+          if (!silent) {
+            showToast(`Connected to model service (${resolvedEndpoint})`);
+          }
+          return { ok: true, version: "PAHF-Net", endpoint: resolvedEndpoint };
+        }
+
+        const msg = probe.error || `Unable to reach ${normalizedTarget}`;
         setServiceStatus("err");
-        const msg =
-          err instanceof Error && err.name === "AbortError"
-            ? "timed out"
-            : err instanceof Error
-              ? err.message
-              : String(err);
-        showToast("Service unreachable: " + msg, true);
-        return { ok: false, error: msg };
+        setServiceError(msg);
+        if (!silent) {
+          showToast("Service unreachable: " + msg, true);
+        }
+        return { ok: false, endpoint: normalizedTarget, error: msg };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setServiceStatus("err");
+        setServiceError(msg);
+        if (!silent) {
+          showToast("Service unreachable: " + msg, true);
+        }
+        return { ok: false, endpoint: normalizedTarget, error: msg };
       }
     },
-    [settings.endpoint, showToast]
+    [settings.endpoint, showToast, updateSettings]
   );
+
+  // Automatically verify model service connectivity on load, focus, and periodic intervals
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (!settings.useService) {
+      setServiceStatus("none");
+      setServiceError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const probe = async () => {
+      if (cancelled) return;
+      await testServiceConnection(undefined, { silent: true });
+    };
+
+    void probe();
+    const interval = window.setInterval(() => {
+      void probe();
+    }, 30_000);
+    const onFocusOrOnline = () => {
+      void probe();
+    };
+    window.addEventListener("focus", onFocusOrOnline);
+    window.addEventListener("online", onFocusOrOnline);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrOnline);
+      window.removeEventListener("online", onFocusOrOnline);
+    };
+  }, [settingsLoaded, settings.useService, settings.endpoint, testServiceConnection]);
 
   // Call Model Service
   const callService = useCallback(
@@ -1147,6 +1234,7 @@ export function PhishGuardProvider({
           signal
         );
         setServiceStatus("ok");
+        setServiceError(null);
         return {
           p: response.p_phish,
           riskScore: response.risk_score,
@@ -1158,13 +1246,24 @@ export function PhishGuardProvider({
           version: "PAHF-Net",
         };
       } catch (err: unknown) {
-        setServiceStatus("err");
         if (err instanceof Error && err.name === "AbortError") {
           throw err;
         }
-        throw new Error(
-          err instanceof Error ? err.message : String(err)
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        const isBackendConnectivityError =
+          err instanceof BackendScanError
+            ? err.category === "network" ||
+              err.category === "service_unavailable" ||
+              err.category === "server"
+            : !message.includes("Please sign in") && !message.includes("HTTP 401");
+        if (isBackendConnectivityError) {
+          setServiceStatus("err");
+          setServiceError(message);
+        }
+        if (err instanceof Error) {
+          throw err;
+        }
+        throw new Error(message);
       }
     },
     [settings.endpoint, settings.useService]
@@ -1317,8 +1416,11 @@ export function PhishGuardProvider({
   // Clear user scans
   const clearUserScans = useCallback(() => {
     setScans([]);
+    setSelectedScanId(null);
     try {
-      localStorage.removeItem("pg.scans");
+      // Persist an explicit empty list ("[]") rather than removing the key so
+      // reloading does not mistake an intentionally cleared history for first run.
+      localStorage.setItem("pg.scans", "[]");
       // Clear from Supabase cloud storage in background
       clearScansFromSupabase().catch(() => {});
 
@@ -1402,6 +1504,7 @@ export function PhishGuardProvider({
       logActivity,
       usage,
       serviceStatus,
+      serviceError,
       testServiceConnection,
       runScan,
       clearUserScans,
@@ -1424,6 +1527,7 @@ export function PhishGuardProvider({
       logActivity,
       usage,
       serviceStatus,
+      serviceError,
       testServiceConnection,
       runScan,
       clearUserScans,

@@ -217,7 +217,6 @@ export default function ProfilePage() {
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   // Preferences Form State
-  const [prefTheme, setPrefTheme] = useState("system");
   const [prefStart, setPrefStart] = useState(settings.start || "overview");
   const [prefFmt, setPrefFmt] = useState(settings.fmt || "prob");
   const [prefStore, setPrefStore] = useState(settings.store);
@@ -382,7 +381,6 @@ export default function ProfilePage() {
     }
     if (cachedPreferencesData) {
       setPreferencesData(cachedPreferencesData);
-      setPrefTheme(cachedPreferencesData.theme || "system");
     }
     if (cachedSecurityData) setSecurityData(cachedSecurityData);
     if (cachedActivityEvents.length) setActivityEvents(cachedActivityEvents);
@@ -428,7 +426,6 @@ export default function ProfilePage() {
         const pref: UserPreferencesData = json.preferences;
         cachedPreferencesData = pref;
         setPreferencesData(pref);
-        setPrefTheme(pref.theme || "system");
         setPrefAlerts(Boolean(pref.securityAlerts));
       }
 
@@ -565,9 +562,6 @@ export default function ProfilePage() {
       store: prefStore,
       jump: prefJump,
     });
-    try {
-      localStorage.setItem("phishintel-theme", prefTheme);
-    } catch {}
 
     // 2. Persist to backend preferences API if authenticated
     const sessionUser = typeof window !== "undefined" ? window.localStorage.getItem("phishintel-session") : null;
@@ -580,7 +574,6 @@ export default function ProfilePage() {
           },
           credentials: "include",
           body: JSON.stringify({
-            theme: prefTheme,
             securityAlerts: prefAlerts,
             scanCompletionNotifications: prefAlerts,
           }),
@@ -824,7 +817,6 @@ export default function ProfilePage() {
       exportTimestamp: new Date().toISOString(),
       accountProfile: profileData || { status: "local_guest_session" },
       preferences: {
-        theme: prefTheme,
         startPage: prefStart,
         scoreFormat: prefFmt,
         storeScansLocally: prefStore,
@@ -1424,25 +1416,6 @@ export default function ProfilePage() {
               )}
 
               <form onSubmit={handleSavePreferences}>
-                {/* Theme Mode */}
-                <div className="set-row">
-                  <div>
-                    <div className="t">Appearance theme</div>
-                    <div className="d">Choose between dark editorial theme, light sage, or match system mode.</div>
-                  </div>
-                  <select
-                    className="select"
-                    id="pref-theme-select"
-                    style={{ width: 180 }}
-                    value={prefTheme}
-                    onChange={(e) => setPrefTheme(e.target.value)}
-                  >
-                    <option value="system">System default</option>
-                    <option value="dark">Dark theme</option>
-                    <option value="light">Light theme</option>
-                  </select>
-                </div>
-
                 {/* Default Start Page */}
                 <div className="set-row">
                   <div>

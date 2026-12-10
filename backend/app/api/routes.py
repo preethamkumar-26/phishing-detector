@@ -1,8 +1,10 @@
+import asyncio
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import AuthenticatedUser, get_current_user, get_user_supabase_client
+from app.core.exceptions import ModelNotReadyError, get_correlation_id
 from app.core.logging import logger
 from app.schemas.evaluation import EvaluationMetricsResponse
 from app.schemas.scan import EmailScanRequest, ScanResponse
@@ -10,6 +12,7 @@ from app.services.evaluation_service import EvaluationArtifactError, evaluation_
 from app.services.model_service import model_service
 
 router = APIRouter()
+INFERENCE_SEMAPHORE = asyncio.Semaphore(4)
 
 @router.get("/health")
 async def api_health():
@@ -22,20 +25,44 @@ async def api_health():
 @router.post("/scan", response_model=ScanResponse)
 async def analyze_email(
     payload: EmailScanRequest,
+    request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
+    cid = get_correlation_id(request)
     if not model_service.is_ready:
-        raise HTTPException(status_code=503, detail="Model weights are not loaded.")
+        raise ModelNotReadyError("PAHF-Net weights are not loaded.")
 
-    result = await run_in_threadpool(
-        model_service.predict,
-        text=payload.content,
-        subject=payload.subject,
-        sender=payload.sender,
-        reply_to=payload.reply_to,
-        urls=payload.urls,
-        headers=payload.headers,
+    url_count = (
+        len(payload.urls)
+        if isinstance(payload.urls, list)
+        else (1 if isinstance(payload.urls, str) and payload.urls.strip() else 0)
     )
+    logger.info(
+        f"[{cid}] /analyze handler entered "
+        f"(content_chars={len(payload.content)}, subject_chars={len(payload.subject)}, "
+        f"url_count={url_count}, has_headers={bool(payload.headers)})"
+    )
+
+    async with INFERENCE_SEMAPHORE:
+        logger.info(f"[{cid}] inference started (engine={model_service.engine_type})")
+        result = await run_in_threadpool(
+            model_service.predict,
+            text=payload.content,
+            subject=payload.subject,
+            sender=payload.sender,
+            reply_to=payload.reply_to,
+            urls=payload.urls,
+            headers=payload.headers,
+        )
+        logger.info(
+            f"[{cid}] inference finished "
+            f"(verdict={result.get('verdict')}, p_phish={result.get('p_phish')})"
+        )
+
+    response.headers["X-Correlation-ID"] = cid
+    response.headers["X-Model-Engine"] = str(model_service.engine_type)
+    response.headers["X-Model-Version"] = str(model_service.model_name)
 
     # Build scan record scoped to the verified authenticated user
     # user_id is derived strictly from the validated Supabase Auth identity
@@ -140,12 +167,18 @@ async def delete_user_scan(scan_id: str, user: AuthenticatedUser = Depends(get_c
 
 @router.get("/models")
 async def get_model_status():
+    cfg = model_service.config or {}
     return {
         "success": True,
         "is_ready": model_service.is_ready,
+        "architecture": "PAHF-Net",
         "engine_type": model_service.engine_type,
         "model_name": model_service.model_name,
-        "device": str(model_service.device)
+        "device": str(model_service.device),
+        "dims": cfg.get("dims"),
+        "temperature": cfg.get("temperature"),
+        "thr_low": cfg.get("thr_low"),
+        "thr_high": cfg.get("thr_high"),
     }
 
 

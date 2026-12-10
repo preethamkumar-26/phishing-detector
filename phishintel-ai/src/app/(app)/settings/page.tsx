@@ -4,15 +4,14 @@ import React, { useEffect, useState } from "react";
 import { usePhishGuard } from "@/context/PhishGuardContext";
 import { REPOSITORY_URL, ARCHITECTURE_IMAGE_PATH, BASE_PAPER_PATH } from "@/config/resources";
 import {
-  autoDetectBackendEndpoint,
-  checkBackendConnection,
+  isLocalRelayEndpoint,
   MODEL_ENDPOINT_STORAGE_KEY,
   normalizeAnalyzeEndpoint,
   USE_MODEL_SERVICE_STORAGE_KEY,
 } from "@/lib/backendDiscovery";
 
 export default function SettingsPage() {
-  const { settings, updateSettings, logActivity, showToast } = usePhishGuard();
+  const { settings, updateSettings, logActivity, showToast, testServiceConnection } = usePhishGuard();
 
   const [tVal, setTVal] = useState<number>(settings.T);
   const [useSvc, setUseSvc] = useState<boolean>(settings.useService);
@@ -31,16 +30,24 @@ export default function SettingsPage() {
     const detectBackend = async () => {
       setServiceStatus({ type: "checking", message: "Detecting running FastAPI backend..." });
       try {
-        const detected = await autoDetectBackendEndpoint();
+        const result = await testServiceConnection(undefined, { silent: true });
         if (cancelled) return;
 
-        setEndpoint(detected.endpoint);
+        const detectedEndpoint = result.endpoint || settings.endpoint;
+        if (!isLocalRelayEndpoint(detectedEndpoint)) {
+          setEndpoint(detectedEndpoint);
+        }
         setServiceStatus(
-          detected.connected
-            ? { type: "connected", message: `Connected to ${detected.endpoint}` }
+          result.ok
+            ? {
+                type: "connected",
+                message: isLocalRelayEndpoint(detectedEndpoint)
+                  ? `Connected via local relay (${settings.endpoint})`
+                  : `Connected to ${detectedEndpoint}`,
+              }
             : {
                 type: "error",
-                message: `Backend not reachable at ${detected.endpoint}. Start FastAPI and test the connection.`,
+                message: `Backend not reachable at ${detectedEndpoint}. ${result.error || "Start FastAPI and test the connection."}`,
               }
         );
       } catch (error) {
@@ -56,7 +63,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [settings.endpoint, testServiceConnection]);
 
   useEffect(() => {
     if (localStorage.getItem(USE_MODEL_SERVICE_STORAGE_KEY) === null) {
@@ -74,7 +81,7 @@ export default function SettingsPage() {
     showToast(`Threshold set to ${newT.toFixed(2)} for new scans`);
   };
 
-  const handleSaveService = () => {
+  const handleSaveService = async () => {
     const normalizedEndpoint = normalizeAnalyzeEndpoint(endpoint);
     setEndpoint(normalizedEndpoint);
     localStorage.setItem(MODEL_ENDPOINT_STORAGE_KEY, normalizedEndpoint);
@@ -84,26 +91,55 @@ export default function SettingsPage() {
       endpoint: normalizedEndpoint,
     });
     logActivity("Updated model service settings");
-    setServiceStatus({ type: "connected", message: `Saved endpoint: ${normalizedEndpoint}` });
-    showToast(useSvc ? "Model service settings saved" : "Using local preview");
+    if (!useSvc) {
+      setServiceStatus(null);
+      showToast("Using local preview");
+      return;
+    }
+
+    setServiceStatus({ type: "checking", message: `Verifying ${normalizedEndpoint}...` });
+    const result = await testServiceConnection(normalizedEndpoint, { silent: true });
+    if (result.ok) {
+      const target = result.endpoint || normalizedEndpoint;
+      setServiceStatus({
+        type: "connected",
+        message: isLocalRelayEndpoint(target)
+          ? `Connected via local relay (${normalizedEndpoint})`
+          : `Connected to ${target}`,
+      });
+      showToast("Model service connected and saved");
+    } else {
+      setServiceStatus({
+        type: "error",
+        message: `Saved endpoint, but backend is unreachable: ${result.error || "Connection failed"}`,
+      });
+      showToast("Settings saved (backend currently unreachable)", true);
+    }
   };
 
   const handleTestConnection = async () => {
     setTesting(true);
     setServiceStatus({ type: "checking", message: "Detecting and testing backend connection..." });
     try {
-      const detected = await autoDetectBackendEndpoint();
-      const target = detected.connected ? detected.endpoint : normalizeAnalyzeEndpoint(endpoint);
-      const probe = await checkBackendConnection(target);
+      const normalized = normalizeAnalyzeEndpoint(endpoint);
+      const result = await testServiceConnection(normalized, { silent: true });
 
-      if (probe.ok) {
-        setEndpoint(probe.endpoint);
-        localStorage.setItem(MODEL_ENDPOINT_STORAGE_KEY, probe.endpoint);
-        setServiceStatus({ type: "connected", message: `Connected to ${probe.endpoint}` });
+      if (result.ok) {
+        const resolved = result.endpoint || normalized;
+        if (!isLocalRelayEndpoint(resolved)) {
+          setEndpoint(resolved);
+          localStorage.setItem(MODEL_ENDPOINT_STORAGE_KEY, resolved);
+        }
+        setServiceStatus({
+          type: "connected",
+          message: isLocalRelayEndpoint(resolved)
+            ? `Connected via local relay (${normalized})`
+            : `Connected to ${resolved}`,
+        });
       } else {
         setServiceStatus({
           type: "error",
-          message: `Unable to reach ${probe.endpoint}: ${probe.error || "Connection failed"}`,
+          message: `Unable to reach ${normalized}: ${result.error || "Connection failed"}`,
         });
       }
     } catch (error) {

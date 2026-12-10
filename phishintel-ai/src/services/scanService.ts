@@ -2,9 +2,16 @@ import { ScanResult, ScanRecord, PredictionType, EvidenceItem } from "@/types/sc
 import { EvaluationMetricsResponse } from "@/types/evaluation";
 import { DEMO_RECENT_SCANS } from "@/data/demo-data";
 import {
+  autoDetectBackendEndpoint,
+  BackendScanError,
+  buildAnalyzeRequestBody,
   checkBackendConnection,
   fetchWithBackendAutoRetry,
   getActiveAnalyzeEndpoint,
+  mapAnalyzeHttpError,
+  normalizeAnalyzeEndpoint,
+  validateAnalyzeRequestBody,
+  type ScanRequestAliasPayload,
 } from "@/lib/backendDiscovery";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -21,19 +28,7 @@ export const FASTAPI_ANALYZE_URL = `${FASTAPI_BASE_URL}/api/v1/analyze`;
 export const FASTAPI_EVALUATION_METRICS_URL =
   `${FASTAPI_BASE_URL}/api/v1/evaluation-metrics`;
 
-export interface ScanInputPayload {
-  content?: string;
-  body?: string;
-  text?: string;
-  emailText?: string;
-  subject?: string;
-  sender?: string;
-  from?: string;
-  reply_to?: string;
-  replyTo?: string;
-  urls?: string[] | string;
-  headers?: Record<string, string> | string;
-}
+export type ScanInputPayload = ScanRequestAliasPayload;
 
 export interface AnalyzeEmailInput {
   subject?: string;
@@ -331,15 +326,31 @@ export async function analyzeEmailWithBackend(
   } = await supabase.auth.getSession();
 
   if (sessionError || !session?.access_token) {
-    throw new Error("Please sign in before scanning an email.");
+    throw new BackendScanError("Please sign in before scanning an email.", {
+      status: 401,
+      category: "auth",
+    });
   }
 
-  const activeEndpoint = endpoint
-    ? endpoint
+  const requestBody = buildAnalyzeRequestBody(payload);
+  validateAnalyzeRequestBody(requestBody);
+
+  const requestedEndpoint = endpoint
+    ? normalizeAnalyzeEndpoint(endpoint)
     : await getActiveAnalyzeEndpoint();
+  let activeEndpoint = requestedEndpoint;
   const health = await checkBackendConnection(activeEndpoint);
   if (!health.ok) {
-    throw new Error(`Backend Offline: ${health.error || `Unable to reach ${health.endpoint}.`}`);
+    const detected = await autoDetectBackendEndpoint(requestedEndpoint);
+    if (!detected.connected) {
+      throw new BackendScanError(
+        `Unable to reach the PhishIntel analysis service. ${health.error || detected.error || ""}`.trim(),
+        {
+          category: "network",
+        }
+      );
+    }
+    activeEndpoint = detected.endpoint;
   }
 
   let response: Response;
@@ -348,29 +359,19 @@ export async function analyzeEmailWithBackend(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Accept: "application/json",
         Authorization: `Bearer ${session.access_token}`,
       },
       signal,
-      body: JSON.stringify({
-        content:
-          payload.content ??
-          payload.body ??
-          payload.text ??
-          payload.emailText ??
-          "",
-        subject: payload.subject ?? "",
-        sender: payload.sender ?? payload.from ?? "",
-        reply_to: payload.reply_to ?? payload.replyTo ?? "",
-        urls: payload.urls ?? [],
-        headers: payload.headers ?? {},
-      }),
+      body: JSON.stringify(requestBody),
     });
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
-    throw new Error(
+    throw new BackendScanError(
       error instanceof Error
         ? error.message
-        : `Unable to reach the PhishIntel backend API at ${activeEndpoint}. Verify that the backend URL is correct and reachable, and that its CORS settings allow this frontend origin.`
+        : `Unable to reach the PhishIntel backend API at ${activeEndpoint}.`,
+      { category: "network" }
     );
   }
 
@@ -378,21 +379,19 @@ export async function analyzeEmailWithBackend(
   try {
     data = await response.json();
   } catch {
-    throw new Error(`Inference service returned an invalid response (HTTP ${response.status}).`);
+    throw mapAnalyzeHttpError(response.status, null, response.headers.get("X-Correlation-ID"));
   }
 
   if (!response.ok) {
-    const body =
-      data && typeof data === "object" && "detail" in data
-        ? (data as { detail?: unknown }).detail
-        : undefined;
-    throw new Error(
-      `Inference service error: HTTP ${response.status}${typeof body === "string" ? ` — ${body}` : ""}`
-    );
+    throw mapAnalyzeHttpError(response.status, data, response.headers.get("X-Correlation-ID"));
   }
 
   if (!isFastAPIAnalysisResponse(data)) {
-    throw new Error("FastAPI returned an invalid scan response.");
+    throw new BackendScanError("FastAPI returned an invalid scan response.", {
+      status: response.status,
+      correlationId: response.headers.get("X-Correlation-ID") || undefined,
+      category: "server",
+    });
   }
 
   const processHeader = response.headers.get("X-Process-Time-Ms");

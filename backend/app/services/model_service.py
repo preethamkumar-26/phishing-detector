@@ -1,14 +1,17 @@
 import json
+import math
 import os
 import uuid
 from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 import torch
 from transformers import AutoTokenizer, DebertaV2Config
 
 from app.core.config import settings
+from app.core.exceptions import InferenceExecutionError
 from app.core.logging import logger
 from app.services.domain_reputation import LocalDomainReputation, default_reputation
 from app.services.preprocessing import EmailPreprocessor
@@ -284,9 +287,20 @@ class ModelService:
         x_url, x_struct, x_ling = build_feature_vectors(record, self.features_base)
         token_ids = build_token_ids(record, self.config, self.tokenizer)
 
+        expected_dims = self.config.get("dims") or {}
+        if (
+            x_url.shape != (1, int(expected_dims.get("url", 6)))
+            or x_struct.shape != (1, int(expected_dims.get("struct", 28)))
+            or x_ling.shape != (1, int(expected_dims.get("ling", 9)))
+            or not (np.all(np.isfinite(x_url)) and np.all(np.isfinite(x_struct)) and np.all(np.isfinite(x_ling)))
+        ):
+            raise InferenceExecutionError("Extracted feature tensors failed dimension or finiteness checks.")
+        if not token_ids or len(token_ids) > int(self.config.get("max_len", 256)):
+            raise InferenceExecutionError("Token sequence length violated PAHF-Net sequence bounds.")
+
         input_ids = torch.tensor([token_ids], dtype=torch.long, device=self.device)
         attention_mask = torch.ones_like(input_ids)
-        availability = torch.ones((1, 4), dtype=torch.float32, device=self.device)
+        availability = torch.ones((1, int(expected_dims.get("avail", 4))), dtype=torch.float32, device=self.device)
         with torch.inference_mode():
             logits, gates = self.model(
                 input_ids,
@@ -299,9 +313,13 @@ class ModelService:
 
         # Layer 1: Calibrated neural content probability from PAHF-Net
         temperature = float(self.config["temperature"])
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise InferenceExecutionError("Invalid PAHF-Net calibration temperature.")
         p_content = float(torch.sigmoid(logits.float() / temperature).item())
         threshold_low = float(self.config["thr_low"])
         threshold_high = float(self.config["thr_high"])
+        if not math.isfinite(p_content) or not (0.0 <= p_content <= 1.0):
+            raise InferenceExecutionError("PAHF-Net produced a non-finite probability.")
 
         # Layer 2: Strictly offline sender, destination, header, and coercion verification
         verification = verify_email(
@@ -323,6 +341,8 @@ class ModelService:
         )
 
         p_phish = decision.p_final
+        if not math.isfinite(p_phish) or not (0.0 <= p_phish <= 1.0):
+            raise InferenceExecutionError("Fused phishing probability must be finite and within [0, 1].")
         verdict = decision.verdict
         is_phishing = decision.is_phishing
         risk_score = round(p_phish * 100, 2)
@@ -332,7 +352,9 @@ class ModelService:
             subject=subject,
             sender=f"{sender}\n{reply_to}",
         )
-        gate_values = gates[0].detach().cpu().tolist()
+        gate_values = gates[0].detach().float().cpu().tolist()
+        if any(not math.isfinite(float(v)) for v in gate_values):
+            raise InferenceExecutionError("PAHF-Net availability gate weights contain non-finite values.")
         feature_contributions = {
             name: round(float(value), 4)
             for name, value in zip(("text", "url", "structure", "linguistic"), gate_values)
@@ -409,6 +431,14 @@ class ModelService:
             "indicators": indicators,
             "explainability": {
                 "summary": summary,
+                "model": {
+                    "id": "pahf-net",
+                    "engine": self.engine_type,
+                    "version": self.model_name,
+                    "threshold_low": threshold_low,
+                    "threshold_high": threshold_high,
+                    "temperature": temperature,
+                },
                 "flagged_tokens": evidence["flagged_tokens"],
                 "url_signals": evidence["url_signals"],
                 "feature_contributions": feature_contributions,

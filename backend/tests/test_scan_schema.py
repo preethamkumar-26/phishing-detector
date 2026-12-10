@@ -41,6 +41,22 @@ class EmailScanRequestTests(unittest.TestCase):
 
         self.assertEqual(request.content, "")
 
+    def test_coerces_null_content_and_sender_when_subject_present(self) -> None:
+        request = EmailScanRequest.model_validate(
+            {
+                "content": None,
+                "subject": "Security Notice",
+                "sender": None,
+                "reply_to": None,
+                "urls": ["", "https://example.com/" + "a" * 3000],
+            }
+        )
+
+        self.assertEqual(request.content, "")
+        self.assertEqual(request.sender, "")
+        self.assertEqual(request.reply_to, "")
+        self.assertEqual(len(request.urls), 1)
+
     def test_scan_response_has_only_standard_contract_fields(self) -> None:
         response = ScanResponse.model_validate(
             {

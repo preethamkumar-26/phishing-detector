@@ -9,6 +9,16 @@ import {
   ScanItem,
   buildInitialScans,
 } from "@/context/PhishGuardContext";
+import {
+  BackendScanError,
+  buildAnalyzeRequestBody,
+  validateAnalyzeRequestBody,
+} from "@/lib/backendDiscovery";
+import {
+  looksLikeRawMimeEmail,
+  parseEml as parseEmlDocument,
+  stripInlineDataUris,
+} from "@/lib/emlParser";
 
 const ANALYZER_SAMPLES = {
   phish: 4, // "Your Meridian Bank account has been locked"
@@ -83,11 +93,24 @@ function AnalyzerContent() {
   const [scanResult, setScanResult] = useState<ScanItem | null>(null);
   const [loadedFromScanId, setLoadedFromScanId] = useState<string | null>(null);
   const [loadNotice, setLoadNotice] = useState<{ message: string; type: "info" | "warning" } | null>(null);
+  const [analysisError, setAnalysisError] = useState<{
+    message: string;
+    fields?: string[];
+    correlationId?: string;
+    retryable?: boolean;
+  } | null>(null);
   const [isLoadingScan, setIsLoadingScan] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      submitAbortRef.current?.abort();
+    };
+  }, []);
 
   // Extracted URLs from subject and body
   const detectedUrls = useMemo(() => {
@@ -188,6 +211,7 @@ function AnalyzerContent() {
     setActiveSample(sampleKey);
     setLoadedFromScanId(null);
     setLoadNotice(null);
+    setAnalysisError(null);
     const s = SAMPLE_EMAILS[ANALYZER_SAMPLES[sampleKey]];
     setSubject(s.subject || "");
     setFrom(s.from || "");
@@ -210,27 +234,43 @@ function AnalyzerContent() {
     setScanResult(null);
     setLoadedFromScanId(null);
     setLoadNotice(null);
+    setAnalysisError(null);
     appliedLoadRef.current = null;
     bodyTextareaRef.current?.focus();
   };
 
-  // Eml parser
-  const parseEml = (txt: string) => {
-    const sp = txt.search(/\r?\n\r?\n/);
-    const head = sp > -1 ? txt.slice(0, sp) : "";
-    let b = sp > -1 ? txt.slice(sp).trim() : txt;
-    const unfolded = head.replace(/\r?\n[ \t]+/g, " ");
-    const h = (n: string) => ((unfolded.match(new RegExp("^" + n + ":\\s*(.*)$", "im")) || [])[1] || "").trim();
-    if (!/^(from|subject|received|return-path):/im.test(unfolded)) return { body: txt };
-    if (/quoted-printable/i.test(unfolded)) {
-      b = b.replace(/=\r?\n/g, "").replace(/=([0-9A-F]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
+  // Eml parser (delegates to RFC-compliant recursive MIME parser, stripping binary attachments)
+  const parseEml = (txt: string) => parseEmlDocument(txt);
+
+  const applyParsedEml = (
+    parsed: ReturnType<typeof parseEmlDocument>,
+    preserveExistingFields = false
+  ) => {
+    setSubject((prev) => (preserveExistingFields ? prev || parsed.subject || "" : parsed.subject || ""));
+    setFrom((prev) => (preserveExistingFields ? prev || parsed.from || "" : parsed.from || ""));
+    setReplyTo((prev) => (preserveExistingFields ? prev || parsed.replyTo || "" : parsed.replyTo || ""));
+    setBody(parsed.body || "");
+    if (parsed.urls?.length) {
+      setUrls((prev) => {
+        if (!preserveExistingFields || !prev.trim()) {
+          return parsed.urls!.join(" ");
+        }
+        const merged = Array.from(new Set([...prev.split(/\s+/).filter(Boolean), ...parsed.urls!]));
+        return merged.join(" ");
+      });
+    } else if (!preserveExistingFields) {
+      setUrls("");
     }
-    if (/content-transfer-encoding:\s*base64/i.test(unfolded) && /^[A-Za-z0-9+/=\s]+$/.test(b)) {
-      try {
-        b = decodeURIComponent(escape(atob(b.replace(/\s/g, ""))));
-      } catch {}
-    }
-    return { subject: h("Subject"), from: h("From"), replyTo: h("Reply-To"), body: b, headers: head.trim() };
+    setHeaders((prev) => {
+      const nextHeaders = preserveExistingFields ? prev || parsed.headers || "" : parsed.headers || "";
+      if (nextHeaders && (!preserveExistingFields || !prev)) {
+        setHeadersOpen(true);
+      }
+      return nextHeaders;
+    });
+    setLoadedFromScanId(null);
+    setLoadNotice(null);
+    setAnalysisError(null);
   };
 
   const handleFile = (file?: File | null) => {
@@ -246,36 +286,79 @@ function AnalyzerContent() {
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const parsed = parseEml(String(reader.result));
-      setSubject(parsed.subject || "");
-      setFrom(parsed.from || "");
-      setReplyTo(parsed.replyTo || "");
-      setBody(parsed.body || "");
-      setHeaders(parsed.headers || "");
-      if (parsed.headers) setHeadersOpen(true);
-      setLoadedFromScanId(null);
-      setLoadNotice(null);
+      applyParsedEml(parseEml(String(reader.result)), false);
       showToast("Loaded " + file.name);
     };
     reader.readAsText(file);
   };
 
+  const handleBodyPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData("text/plain");
+    if (!pasted) return;
+    if (looksLikeRawMimeEmail(pasted)) {
+      e.preventDefault();
+      applyParsedEml(parseEml(pasted), true);
+      showToast("Extracted message text from pasted MIME / .eml source");
+      return;
+    }
+    const cleaned = stripInlineDataUris(pasted);
+    if (cleaned !== pasted) {
+      e.preventDefault();
+      const target = e.currentTarget;
+      const start = target.selectionStart ?? body.length;
+      const end = target.selectionEnd ?? body.length;
+      setBody(body.slice(0, start) + cleaned + body.slice(end));
+      setAnalysisError(null);
+      showToast("Stripped embedded base64 media URI from pasted text");
+    }
+  };
+
   // Run analysis execution
   const executeScan = useCallback(async () => {
     if (running) return;
-    if (!body.trim() && !subject.trim()) {
-      showToast("Add a subject or body first.", true);
+    const normalizedBody = looksLikeRawMimeEmail(body)
+      ? parseEmlDocument(body).body
+      : stripInlineDataUris(body);
+    try {
+      const candidateBody = buildAnalyzeRequestBody({
+        subject,
+        sender: from,
+        reply_to: replyTo,
+        body: normalizedBody,
+        urls: urls.split(/\s+/).filter(Boolean),
+        headers,
+      });
+      validateAnalyzeRequestBody(candidateBody);
+    } catch (validationErr) {
+      const err =
+        validationErr instanceof BackendScanError
+          ? validationErr
+          : new BackendScanError("Add an email subject or body before scanning.", {
+              status: 422,
+              fieldPaths: ["subject", "body"],
+              category: "validation",
+            });
+      setAnalysisError({
+        message: err.message,
+        fields: err.fieldPaths.length ? err.fieldPaths : undefined,
+        retryable: false,
+      });
+      showToast(err.message, true);
       bodyTextareaRef.current?.focus();
       return;
     }
+
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
 
     setRunning(true);
     setScanResult(null);
     setLoadedFromScanId(null);
     setLoadNotice(null);
+    setAnalysisError(null);
     setCurrentStep(0);
 
-    const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
     const progressId = setInterval(() => {
       setCurrentStep((step) => Math.min(step + 1, STEPS.length - 1));
@@ -286,7 +369,7 @@ function AnalyzerContent() {
         subject,
         from,
         replyTo,
-        body,
+        body: normalizedBody,
         urls,
         headers,
       }, controller.signal);
@@ -299,20 +382,39 @@ function AnalyzerContent() {
       }
     } catch (error: unknown) {
       clearInterval(progressId);
+      if (error instanceof Error && error.name === "AbortError" && submitAbortRef.current !== controller) {
+        return;
+      }
       const message =
         error instanceof Error && error.name === "AbortError"
           ? "Request timed out. Model inference took longer than 30 seconds."
           : error instanceof Error
             ? error.message
             : "Analysis encountered an error.";
-      showToast(
-        message.includes("Backend Offline") || message.includes("Unable to reach")
-          ? `Backend Offline: ${message}`
-          : message,
-        true
-      );
+
+      if (error instanceof BackendScanError) {
+        setAnalysisError({
+          message: error.message,
+          fields: error.fieldPaths.length ? error.fieldPaths : undefined,
+          correlationId: error.correlationId,
+          retryable:
+            error.category === "network" ||
+            error.category === "server" ||
+            error.category === "service_unavailable",
+        });
+      } else {
+        setAnalysisError({
+          message,
+          retryable: error instanceof Error && error.name === "AbortError",
+        });
+      }
+
+      showToast(message, true);
       setCurrentStep(-1);
     } finally {
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+      }
       clearTimeout(timeoutId);
       clearInterval(progressId);
       setRunning(false);
@@ -492,6 +594,67 @@ function AnalyzerContent() {
             </div>
           )}
 
+          {analysisError && (
+            <div
+              role="alert"
+              className="load-notice"
+              style={{
+                padding: "12px 14px",
+                borderRadius: 8,
+                marginBottom: 16,
+                background: "rgba(216, 69, 43, 0.12)",
+                border: "1px solid rgba(216, 69, 43, 0.38)",
+                color: "var(--ink, #1C1F1A)",
+                fontSize: "13px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 600 }}>{analysisError.message}</div>
+                {(analysisError.fields?.length || analysisError.correlationId) && (
+                  <div className="mono muted" style={{ fontSize: "11.5px", marginTop: 4 }}>
+                    {analysisError.fields?.length
+                      ? `Fields: ${analysisError.fields.join(", ")}`
+                      : ""}
+                    {analysisError.fields?.length && analysisError.correlationId ? " · " : ""}
+                    {analysisError.correlationId ? `Ref: ${analysisError.correlationId}` : ""}
+                  </div>
+                )}
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                {analysisError.retryable && (
+                  <button
+                    type="button"
+                    className="btn btn-line btn-sm"
+                    disabled={running}
+                    onClick={executeScan}
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAnalysisError(null)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "inherit",
+                    cursor: "pointer",
+                    padding: "0 4px",
+                    fontSize: "18px",
+                    lineHeight: 1,
+                  }}
+                  aria-label="Dismiss error"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* File Dropzone */}
           <div
             className={`drop ${isDragOver ? "over" : ""}`}
@@ -537,7 +700,10 @@ function AnalyzerContent() {
               ref={fileInputRef}
               accept=".eml,.txt,message/rfc822,text/plain"
               className="sr"
-              onChange={(e) => handleFile(e.target.files?.[0])}
+              onChange={(e) => {
+                handleFile(e.target.files?.[0]);
+                e.currentTarget.value = "";
+              }}
             />
           </div>
 
@@ -599,6 +765,7 @@ function AnalyzerContent() {
                 placeholder="Paste the message body. HTML is converted to text before analysis."
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
+                onPaste={handleBodyPaste}
               />
             </div>
 

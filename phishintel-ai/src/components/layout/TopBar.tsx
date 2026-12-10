@@ -9,7 +9,7 @@ import { LiquidNavbar, LiquidNavItem } from "@/components/ui/liquid-glass-navbar
 
 export function TopBar() {
   const pathname = usePathname();
-  const { serviceStatus, settings, profile } = usePhishGuard();
+  const { serviceStatus, serviceError, settings, profile } = usePhishGuard();
   // Use live Supabase session user as the primary identity source for the avatar.
   // Falls back to PhishGuardContext.profile for backwards-compat with legacy sessions.
   const { user: authUser } = useAuth();
@@ -181,7 +181,15 @@ export function TopBar() {
 
         {/* Utility / status controls on right */}
         <div className="tools">
-          <span className={svcClass} title="Inference service status" suppressHydrationWarning>
+          <span
+            className={svcClass}
+            title={
+              mounted && serviceStatus === "err" && serviceError
+                ? `Model service unreachable: ${serviceError}`
+                : "Inference service status"
+            }
+            suppressHydrationWarning
+          >
             <i aria-hidden="true" />
             <span>{svcLabel}</span>
           </span>

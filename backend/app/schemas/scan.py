@@ -9,7 +9,7 @@ class EmailScanRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     content: str = Field(default="", max_length=1_000_000)
-    subject: str = Field(default="", max_length=998)
+    subject: str = Field(default="", max_length=2048)
     sender: str = Field(default="", max_length=2048)
     reply_to: str = Field(default="", max_length=2048)
     urls: list[str] | str | None = None
@@ -30,19 +30,31 @@ class EmailScanRequest(BaseModel):
             ),
             "",
         )
-        if content:
+        if content or payload.get("content") is None:
             payload["content"] = content
 
-        if not str(payload.get("sender") or "").strip():
-            payload["sender"] = payload.get("from") or payload.get("emailFrom") or ""
+        for target_field, aliases in (
+            ("sender", ("from", "emailFrom")),
+            ("subject", ("emailSubject",)),
+            ("reply_to", ("replyTo",)),
+        ):
+            current = payload.get(target_field)
+            if isinstance(current, str) and current.strip():
+                continue
+            replacement = next(
+                (
+                    candidate
+                    for name in aliases
+                    if isinstance(candidate := payload.get(name), str) and candidate.strip()
+                ),
+                None,
+            )
+            if replacement is not None:
+                payload[target_field] = replacement
+            elif current is None:
+                payload[target_field] = ""
 
-        if not str(payload.get("subject") or "").strip():
-            payload["subject"] = payload.get("emailSubject") or ""
-
-        if not str(payload.get("reply_to") or "").strip():
-            payload["reply_to"] = payload.get("replyTo") or ""
-
-        if "headers" not in payload:
+        if ("headers" not in payload or payload.get("headers") is None) and payload.get("emailHeaders") is not None:
             payload["headers"] = payload.get("emailHeaders")
 
         return payload
@@ -60,10 +72,14 @@ class EmailScanRequest(BaseModel):
             if len(rendered) > 100_000:
                 raise ValueError("Email headers exceed the 100,000 character limit.")
         if isinstance(self.urls, list):
-            if len(self.urls) > 100:
-                raise ValueError("Email URL list exceeds 100 entries.")
-            if any(not isinstance(url, str) or len(url) > 2048 for url in self.urls):
-                raise ValueError("Email URL entries must be strings of at most 2048 characters.")
+            if any(not isinstance(url, str) for url in self.urls):
+                raise ValueError("Email URL entries must be strings.")
+            cleaned_urls = [url.strip() for url in self.urls if url.strip()]
+            if len(cleaned_urls) > 500:
+                raise ValueError("Email URL list exceeds 500 entries.")
+            if any(len(url) > 8192 for url in cleaned_urls):
+                raise ValueError("Email URL entries must be at most 8192 characters.")
+            self.urls = cleaned_urls
         self.content = re.sub(
             r"<(script|style)\b[^>]*>.*?</\1\s*>",
             "[removed]",

@@ -40,6 +40,167 @@ class AnalyzeApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "healthy", "model_loaded": True})
 
+    def test_cors_allows_private_network_preflight_from_localhost(self) -> None:
+        with (
+            patch.object(model_service, "load_model"),
+            TestClient(app) as client,
+        ):
+            response = client.options(
+                "/api/v1/analyze",
+                headers={
+                    "Origin": "http://localhost:3000",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type,authorization",
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "http://localhost:3000")
+        self.assertEqual(response.headers.get("access-control-allow-private-network"), "true")
+
+    def test_cors_does_not_allow_unlisted_origin(self) -> None:
+        with (
+            patch.object(model_service, "load_model"),
+            TestClient(app) as client,
+        ):
+            response = client.options(
+                "/api/v1/analyze",
+                headers={
+                    "Origin": "https://untrusted.example",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type,authorization",
+                },
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIsNone(response.headers.get("access-control-allow-origin"))
+
+    def test_unsupported_media_type_returns_415(self) -> None:
+        with (
+            patch.object(model_service, "load_model"),
+            TestClient(app) as client,
+        ):
+            res_text = client.post(
+                "/api/v1/analyze",
+                headers={"Content-Type": "text/plain"},
+                content="raw plain email body",
+            )
+            res_multipart = client.post(
+                "/api/v1/analyze",
+                files={"file": ("sample.eml", b"Subject: Hi\n\nBody", "message/rfc822")},
+            )
+
+        self.assertEqual(res_text.status_code, 415)
+        self.assertEqual(res_text.json()["code"], "UNSUPPORTED_MEDIA_TYPE")
+        self.assertIn("correlation_id", res_text.json())
+        self.assertEqual(res_multipart.status_code, 415)
+        self.assertEqual(res_multipart.json()["code"], "UNSUPPORTED_MEDIA_TYPE")
+
+    def test_validation_error_sanitizes_email_inputs_and_handles_double_encoded_json(self) -> None:
+        sensitive_secret = "SECRET-OTP-994812"
+        mock_user = AuthenticatedUser(
+            id="contract-test-user-id",
+            email="analyst@phishintel.test",
+            role="authenticated",
+            token="contract-mock-token",
+        )
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            with (
+                patch.object(model_service, "load_model"),
+                patch.object(model_service, "predict") as predict,
+                TestClient(app) as client,
+            ):
+                res_blank = client.post(
+                    "/api/v1/analyze",
+                    headers={"Authorization": "Bearer contract-mock-token"},
+                    json={"content": "   ", "sender": f"user+{sensitive_secret}@example.test"},
+                )
+                res_double = client.post(
+                    "/api/v1/analyze",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer contract-mock-token",
+                    },
+                    content=f'"\\"{sensitive_secret}\\""',
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        predict.assert_not_called()
+        for res in (res_blank, res_double):
+            self.assertEqual(res.status_code, 422)
+            body = res.json()
+            self.assertEqual(body["code"], "REQUEST_VALIDATION_FAILED")
+            self.assertTrue(body.get("correlation_id"))
+            self.assertEqual(res.headers.get("x-correlation-id"), body["correlation_id"])
+            self.assertNotIn(sensitive_secret, res.text)
+            for err in body["validation_errors"]:
+                self.assertNotIn("input", err)
+
+    def test_model_unavailable_returns_503_without_fake_safe_result(self) -> None:
+        mock_user = AuthenticatedUser(
+            id="contract-test-user-id",
+            email="analyst@phishintel.test",
+            role="authenticated",
+            token="contract-mock-token",
+        )
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            with (
+                patch.object(model_service, "load_model"),
+                patch.object(model_service, "is_ready", False),
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/api/v1/analyze",
+                    headers={"Authorization": "Bearer contract-mock-token"},
+                    json={"content": "Verify account urgently"},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        self.assertEqual(response.status_code, 503)
+        body = response.json()
+        self.assertEqual(body["code"], "SERVICE_UNAVAILABLE")
+        self.assertFalse(body["success"])
+        self.assertNotIn("p_phish", body)
+
+    def test_inference_error_returns_safe_500_envelope(self) -> None:
+        from app.core.exceptions import InferenceExecutionError
+
+        mock_user = AuthenticatedUser(
+            id="contract-test-user-id",
+            email="analyst@phishintel.test",
+            role="authenticated",
+            token="contract-mock-token",
+        )
+        app.dependency_overrides[get_current_user] = lambda: mock_user
+        try:
+            with (
+                patch.object(model_service, "load_model"),
+                patch.object(model_service, "is_ready", True),
+                patch.object(
+                    model_service,
+                    "predict",
+                    side_effect=InferenceExecutionError("C:\\secret\\path\\crash"),
+                ),
+                TestClient(app) as client,
+            ):
+                response = client.post(
+                    "/api/v1/analyze",
+                    headers={"Authorization": "Bearer contract-mock-token"},
+                    json={"content": "Valid test message body"},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        self.assertEqual(response.status_code, 500)
+        body = response.json()
+        self.assertEqual(body["code"], "INFERENCE_FAILED")
+        self.assertNotIn("C:\\secret\\path", response.text)
+
     def test_analyze_returns_standard_scan_response_for_frontend_aliases(self) -> None:
         mock_user = AuthenticatedUser(
             id="contract-test-user-id",
