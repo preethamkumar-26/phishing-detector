@@ -543,7 +543,115 @@ This repository is a research and decision-support system, not a completed produ
 Email content may contain personal, financial, authentication, or confidential information. Analyze only authorized email, protect stored scan records, and review uncertain or high-impact decisions before taking action.
 
 Model output is decision support. It should complement, not replace, SPF/DKIM/DMARC, secure mail gateways, URL filtering, identity controls, and analyst review.
+---
 
+## Research Paper Audit: Results, Comparisons & Contributions
+
+### 1. Executive Research Summary
+
+This audit evaluates six PAHF-Net variants (A–F) on the masked Anti-PLUTO Email Corpus using 18 fixed runs: six model variants across seeds `42`, `123`, and `2026`. The analysis covers a `48,657`-email TREC07 development source, a reserved `1,839`-email SpamAssassin final-test source, and a `4,000`-email GPT-4o optional new-generator source. Extra URL, structure, and language features produce a large SpamAssassin gain over text-only Model A, but the gated full PAHF-Net is not the strongest mean configuration; availability gating does not prevent severe degradation when structure features are hidden.
+
+### 2. Quantitative Results & Performance Metrics
+
+Metrics below are the three-seed mean values recomputed directly from `predictions.csv` and reproduced verbatim in `source_results.csv`. Macro-F1, false alarm rate (FPR), and missed attack rate (FNR) use fixed validation thresholds selected from validation Macro-F1. Evaluation conditions and split sizes are recorded in `split_manifest.csv`.
+
+| Evaluation source | Samples | Model | Macro-F1 | False alarm rate (FPR) | Missed attack rate (FNR) | Seed variability |
+|---|---:|---|---:|---:|---:|---|
+| TREC07 development | 48,657 | A | 0.8317 | 0.0097 | 0.2501 | 3 seeds: 42, 123, 2026 |
+| TREC07 development | 48,657 | B | 0.8096 | 0.2588 | 0.1260 | 3 seeds: 42, 123, 2026 |
+| TREC07 development | 48,657 | C | 0.8162 | 0.2607 | 0.1142 | 3 seeds: 42, 123, 2026 |
+| TREC07 development | 48,657 | D | 0.8063 | 0.2456 | 0.1402 | 3 seeds: 42, 123, 2026 |
+| TREC07 development | 48,657 | E | 0.8097 | 0.2602 | 0.1247 | 3 seeds: 42, 123, 2026 |
+| TREC07 development | 48,657 | F | 0.8063 | 0.2602 | 0.1304 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | A | 0.6377 | 0.0068 | 0.7514 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | B | 0.8449 | 0.0140 | 0.3678 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | C | 0.8479 | 0.0150 | 0.3592 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | D | 0.8442 | 0.0131 | 0.3714 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | E | 0.8461 | 0.0153 | 0.3628 | 3 seeds: 42, 123, 2026 |
+| SpamAssassin final test | 1,839 | F | 0.8433 | 0.0197 | 0.3599 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | A | 0.9845 | 0.0280 | 0.0030 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | B | 0.9884 | 0.0200 | 0.0032 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | C | 0.9879 | 0.0208 | 0.0033 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | D | 0.9905 | 0.0150 | 0.0040 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | E | 0.9899 | 0.0163 | 0.0038 | 3 seeds: 42, 123, 2026 |
+| GPT-4o optional new source | 4,000 | F | 0.9896 | 0.0165 | 0.0043 | 3 seeds: 42, 123, 2026 |
+
+**Fixed validation thresholds:** A `0.625` / `0.210` / `0.090`; B `0.175` / `0.490` / `0.410`; C `0.360` / `0.275` / `0.500`; D `0.265` / `0.650` / `0.825`; E `0.530` / `0.695` / `0.635`; F `0.750` / `0.685` / `0.085` for seeds `42` / `123` / `2026`, respectively. Corresponding validation Macro-F1 values are `0.9941–0.9945`, `0.9962–0.9967`, `0.9959–0.9966`, `0.9961–0.9964`, `0.9959–0.9964`, and `0.9951–0.9956`.
+
+**Missing-feature stress test (`spamassassin`, `N = 1,839`; three-seed means):**
+
+| Model | Condition | Macro-F1 | FPR | FNR | Delta vs all available |
+|---|---|---:|---:|---:|---|
+| D | All available | 0.8442 | 0.0131 | 0.3714 | Baseline |
+| D | Hide URL | 0.8478 | 0.0158 | 0.3577 | Macro-F1 `+0.0036`; FPR `+0.0027`; FNR `-0.0137` |
+| D | Hide structure | 0.5935 | 0.0044 | 0.8132 | Macro-F1 `-0.2507`; FPR `-0.0087`; FNR `+0.4418` |
+| F | All available | 0.8433 | 0.0197 | 0.3599 | Baseline |
+| F | Hide URL | 0.8434 | 0.0199 | 0.3592 | Macro-F1 `+0.0001`; FPR `+0.0002`; FNR `-0.0007` |
+| F | Hide structure | 0.5957 | 0.0075 | 0.8075 | Macro-F1 `-0.2476`; FPR `-0.0122`; FNR `+0.4476` |
+
+**Task 6 verification set (`N = 60`, 30 legitimate and 30 malicious; three-seed mean):** Layer A alone had legitimate FPR `1.0000` and malicious FNR `0.0111`; Layer A + verification had legitimate FPR `0.0000` and malicious FNR `0.0000`. The hardware environment and latency/throughput were [Not Reported].
+
+### 3. Baseline & Ablation Comparisons
+
+Mean final-test comparison (SpamAssassin):
+
+| Variant | Macro-F1 | FPR | FNR | Delta / improvement vs Model A |
+|---|---:|---:|---:|---|
+| A — Text only | 0.6377 | 0.0068 | 0.7514 | Baseline |
+| B — Concatenation | 0.8449 | 0.0140 | 0.3678 | Macro-F1 `+0.2072`; FPR `+0.0072`; FNR `-0.3836` |
+| C — Gated fusion, no source training | 0.8479 | 0.0150 | 0.3592 | Macro-F1 `+0.2102`; FPR `+0.0082`; FNR `-0.3922` |
+| D — Concatenation + source classifiers | 0.8442 | 0.0131 | 0.3714 | Macro-F1 `+0.2065`; FPR `+0.0063`; FNR `-0.3800` |
+| E — Gated fusion + global source classifier | 0.8461 | 0.0153 | 0.3628 | Macro-F1 `+0.2084`; FPR `+0.0085`; FNR `-0.3886` |
+| F — Full PAHF-Net | 0.8433 | 0.0197 | 0.3599 | Macro-F1 `+0.2056`; FPR `+0.0129`; FNR `-0.3915` |
+
+Mean GPT-4o comparison:
+
+| Variant | Macro-F1 | FPR | FNR | Delta / improvement vs Model A |
+|---|---:|---:|---:|---|
+| A — Text only | 0.9845 | 0.0280 | 0.0030 | Baseline |
+| B — Concatenation | 0.9884 | 0.0200 | 0.0032 | Macro-F1 `+0.0039`; FPR `-0.0080`; FNR `+0.0002` |
+| C — Gated fusion, no source training | 0.9879 | 0.0208 | 0.0033 | Macro-F1 `+0.0034`; FPR `-0.0072`; FNR `+0.0003` |
+| D — Concatenation + source classifiers | 0.9905 | 0.0150 | 0.0040 | Macro-F1 `+0.0060`; FPR `-0.0130`; FNR `+0.0010` |
+| E — Gated fusion + global source classifier | 0.9899 | 0.0163 | 0.0038 | Macro-F1 `+0.0054`; FPR `-0.0117`; FNR `+0.0008` |
+| F — Full PAHF-Net | 0.9896 | 0.0165 | 0.0043 | Macro-F1 `+0.0051`; FPR `-0.0115`; FNR `+0.0013` |
+
+The full E0–E5 ablation and standard held-out accuracy/precision/recall/F1/ROC-AUC tables requested for a conventional ablation study are [Not Reported] in this audit bundle; the bundle reports Macro-F1, FPR, FNR, and Task 6 verification rates rather than a complete E0–E5 set.
+
+### 4. Key Research Contributions
+
+- **Multimodal evidence is empirically valuable for structurally distinctive attacks:** adding URL, structure, and language features raises mean SpamAssassin Macro-F1 from `0.6377` for text-only Model A to `0.8449` for concatenation Model B, a gain of `+0.2072`, and reduces missed attacks from `0.7514` to `0.3678`.
+- **Gating does not provide a clear accuracy advantage with all modalities available:** on the SpamAssassin final test, gated Model C’s mean Macro-F1 `0.8479` exceeds concatenation Model B by `+0.0030`, while gated full Model F does not lead the variant comparison.
+- **Availability gating fails the reported structure-missing stress test:** both ungated D and gated F collapse to `0.5935` and `0.5957` Macro-F1 when structure features are hidden, with missed attack rates of `0.8132` and `0.8075`.
+- **Source adversarial objectives do not yield a reliable cross-source gain:** F vs E differences on SpamAssassin and GPT-4o remain within or close to reported seed variability, and full PAHF-Net introduces higher mean FPR on SpamAssassin.
+- **Verification is a strong false-alarm mitigation on the small Task 6 benchmark:** the Layer A + Layer B system removes all 30 legitimate false alarms and all `0.0111` mean malicious missed-attack rate, but evidence is limited to 60 templates and cannot support a larger operational claim.
+
+### 5. Data Integrity, Limitations & Reviewer Notes
+
+- Exact duplicates were removed and campaign/template records were assigned shared `group_id` values; `split_audit.csv` reports zero shared group IDs across train, validation, TREC07, SpamAssassin, and GPT-4o splits.
+- The split audit covers `83,693` train, `14,772` validation, `48,657` TREC07 development, `1,839` SpamAssassin final-test, and `4,000` GPT-4o samples. The 18 reported runs use the common settings in `training_settings.json`.
+- Training and prediction parity was checked for cleaned text, scaled feature vectors, and all four availability flags in two focused cases. `input_checks.csv` marks both as exact.
+- Thresholds vary substantially across seeds (`0.085` to `0.825`) and were chosen on in-distribution validation Macro-F1; with only three seeds, small effects should not be treated as statistically reliable.
+- TREC07 informed development/model selection and is therefore not a genuinely new holdout. The SpamAssassin and GPT-4o sources provide the stronger external comparisons, subject to class and grouping interpretation.
+- Hiding structure features reduces Macro-F1 severely for both D and F. The stress test covers only URL and structure groups, only the SpamAssassin source, and only models D and F.
+- Task 6 used only 30 legitimate bank/billing templates and 30 Nazario malicious emails. Its Layer B rule freeze, sample disjointness, per-email input scores, and per-email sample IDs are [Not Reported] in the bundle.
+- The bundle may not establish whether SpamAssassin “malicious” labels correspond strictly to phishing rather than broader spam. Hardware, GPU type, wall-clock latency, throughput, and model size are [Not Reported].
+- The bundle manifest lists `PhishIntel_PAHFNet_Tasks1_to_5.ipynb`, but the actual repository file is `PhishIntel_PAHFNet_Tasks.ipynb`; this filename mismatch is recorded in `bundle_manifest.json` and does not affect the CSV-reported metrics.
+
+### 6. Artifact Index
+
+| Audit claim or result | Exact source artifact |
+|---|---|
+| Dataset splits, sizes, group IDs, and source assignment | `audit_bundle/split_audit.csv`; `audit_bundle/split_manifest.csv` |
+| Training and software configuration | `audit_bundle/training_settings.json` |
+| Validation thresholds and validation Macro-F1 | `audit_bundle/val_thresholds_summary.csv` |
+| Per-email source predictions and fixed decisions | `audit_bundle/predictions.csv` |
+| Recomputed and reported Task 4 source metrics | `audit_bundle/recompute_metrics.py`; `audit_bundle/recomputed_source_results.csv`; `audit_bundle/source_results.csv` |
+| Missing-feature stress test | `audit_bundle/missing_features.csv` |
+| Training/prediction input parity cases | `audit_bundle/input_checks.csv` |
+| Task 6 verification changes | `audit_bundle/verification_changes.csv`; `audit_bundle/task6_audit_note.md` |
+| Experimental findings and limitation interpretation | `audit_bundle/PhishIntel_Experimental_Report_Tasks1_to_6.md` |
+| Executable experimental notebooks | `audit_bundle/PhishIntel_PAHFNet_Tasks.ipynb`; `audit_bundle/PhishIntel_PAHFNet_Task6.ipynb` |
+| Bundle inventory | `audit_bundle/bundle_manifest.json` |
 ---
 
 ## License
