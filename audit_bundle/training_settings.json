@@ -1,0 +1,42 @@
+{
+  "DEMO_MODE": false,
+  "WORK_DIR": "/kaggle/working/phishintel_exp",
+  "DATASET_GLOB": "/kaggle/input/**/anti-pluto-email-corpus",
+  "PRIMARY_VARIANT": "masked",
+  "ENCODER_NAME": "microsoft/deberta-v3-base",
+  "MAX_LEN": 256,
+  "HEAD_TOK": 192,
+  "TAIL_TOK": 62,
+  "ENRON_CAP": 60000,
+  "DEV_SOURCE": "trec07",
+  "FINAL_TEST_SOURCE": "spamassassin",
+  "OPTIONAL_NEW_GEN": "gpt-4o",
+  "RUN_MODELS": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "SEEDS": [
+    42,
+    123,
+    2026
+  ],
+  "EPOCHS": 2,
+  "BATCH_SIZE": 64,
+  "EVAL_BATCH_SIZE": 128,
+  "LR_ENCODER": 2.5e-05,
+  "LR_HEAD": 0.00035,
+  "WEIGHT_DECAY": 0.01,
+  "DROPOUT": 0.2,
+  "MOD_DROP_P": 0.2,
+  "LAMBDA_SOURCE": 0.1,
+  "python": "3.13.16",
+  "torch": "2.11.0+cu130",
+  "transformers_version": "5.20.2",
+  "sklearn_version": "1.6.1",
+  "pandas_version": "2.3.3",
+  "numpy_version": "2.1.3"
+}

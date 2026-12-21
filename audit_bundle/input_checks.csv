@@ -1,0 +1,3 @@
+case,url_count,text_available,url_available,structure_available,language_available,train_pred_parity_exact
+case1_no_url_readable,0.0,1,1,1,1,True
+case2_url_unreadable,,1,0,1,1,True

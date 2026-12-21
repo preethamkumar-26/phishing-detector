@@ -1,0 +1,9 @@
+model,seed,true_class,n_emails,layer_a_false_alarm_rate,layer_a_missed_attack_rate,layer_ab_false_alarm_rate,layer_ab_missed_attack_rate,flagged_to_cleared,cleared_to_flagged
+F,42,legitimate,30,1.0,N/A,0.0,N/A,30.0,0.0
+F,42,malicious,30,N/A,0.0,N/A,0.0,0.0,0.0
+F,123,legitimate,30,1.0,N/A,0.0,N/A,30.0,0.0
+F,123,malicious,30,N/A,0.0333,N/A,0.0,0.0,1.0
+F,2026,legitimate,30,1.0,N/A,0.0,N/A,30.0,0.0
+F,2026,malicious,30,N/A,0.0,N/A,0.0,0.0,0.0
+F,MEAN,legitimate,30,1.0,N/A,0.0,N/A,30.0,0.0
+F,MEAN,malicious,30,N/A,0.0111,N/A,0.0,0.0,0.33

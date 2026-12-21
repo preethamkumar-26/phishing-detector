@@ -1,0 +1,6 @@
+split,total_emails,legitimate_emails,malicious_emails,unique_group_ids,shared_group_ids_with_other_splits
+train,83693,62897,20796,82383,0
+val,14772,11100,3672,14568,0
+dev_trec07,48657,17172,31485,46166,0
+final_test,1839,1375,464,1825,0
+optional_new_gen,4000,2000,2000,4000,0

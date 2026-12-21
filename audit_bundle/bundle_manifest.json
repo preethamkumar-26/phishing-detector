@@ -1,0 +1,79 @@
+{
+  "files": [
+    {
+      "filename": "bundle_manifest.json",
+      "size_bytes": 2063,
+      "modified_utc": "2026-12-20T05:09:00.360894Z"
+    },
+    {
+      "filename": "input_checks.csv",
+      "size_bytes": 181,
+      "modified_utc": "2026-12-19T16:37:56.997943Z"
+    },
+    {
+      "filename": "missing_features.csv",
+      "size_bytes": 1150,
+      "modified_utc": "2026-12-19T16:37:57.032042Z"
+    },
+    {
+      "filename": "PhishIntel_Experimental_Report_Tasks1_to_6.md",
+      "size_bytes": 22254,
+      "modified_utc": "2026-12-20T05:08:45.991059Z"
+    },
+    {
+      "filename": "PhishIntel_PAHFNet_Tasks1_to_5.ipynb",
+      "size_bytes": 386098,
+      "modified_utc": "2026-12-19T16:30:15.725047Z"
+    },
+    {
+      "filename": "predictions.csv",
+      "size_bytes": 56912479,
+      "modified_utc": "2026-12-19T16:37:57.389457Z"
+    },
+    {
+      "filename": "recompute_metrics.py",
+      "size_bytes": 4183,
+      "modified_utc": "2026-12-19T16:24:38.282543Z"
+    },
+    {
+      "filename": "recomputed_source_results.csv",
+      "size_bytes": 4039,
+      "modified_utc": "2026-12-20T04:56:12.718091Z"
+    },
+    {
+      "filename": "source_results.csv",
+      "size_bytes": 3966,
+      "modified_utc": "2026-12-19T16:37:57.398457Z"
+    },
+    {
+      "filename": "split_audit.csv",
+      "size_bytes": 275,
+      "modified_utc": "2026-12-19T16:37:57.407458Z"
+    },
+    {
+      "filename": "split_manifest.csv",
+      "size_bytes": 5302354,
+      "modified_utc": "2026-12-19T17:15:39.787857Z"
+    },
+    {
+      "filename": "task6_audit_note.md",
+      "size_bytes": 2195,
+      "modified_utc": "2026-12-19T17:07:09.119134Z"
+    },
+    {
+      "filename": "training_settings.json",
+      "size_bytes": 874,
+      "modified_utc": "2026-12-19T17:06:45.499754Z"
+    },
+    {
+      "filename": "val_thresholds_summary.csv",
+      "size_bytes": 366,
+      "modified_utc": "2026-12-19T16:37:57.421459Z"
+    },
+    {
+      "filename": "verification_changes.csv",
+      "size_bytes": 536,
+      "modified_utc": "2026-12-19T17:06:40.127196Z"
+    }
+  ]
+}
